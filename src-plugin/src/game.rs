@@ -263,7 +263,8 @@ impl LandlordGame {
         let role = match self.landlord {
             Some(1) => "地主",
             Some(_) => "农民",
-            None => "尚未确定",
+            // Bidding is still open: the character cannot know its side yet.
+            None => "尚未确定（仍在叫地主阶段，叫到最高分的玩家将成为地主）",
         };
         let last_action = if self.last_play.is_empty() {
             self.message.clone()
@@ -1433,4 +1434,24 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn scene_summary_reports_character_identity_diagnostic() {
+        for (landlord, expected) in [(1usize, "地主"), (0usize, "农民"), (2usize, "农民")] {
+            let mut game = LandlordGame::new_with_name_and_seed("测试角色".to_string(), 1);
+            game.landlord = Some(landlord);
+            game.phase = GamePhase::Playing;
+            game.hands[landlord].extend(game.bottom_cards.iter().copied());
+            let scene = game.scene_summary();
+            println!("[landlord={landlord}]
+{scene}
+---");
+            assert!(
+                scene.contains(&format!("角色身份：{expected}")),
+                "landlord={landlord} should report 角色身份：{expected}
+{scene}"
+            );
+        }
+    }
+
 }

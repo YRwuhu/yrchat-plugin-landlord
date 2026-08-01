@@ -63,7 +63,7 @@ fn request_comment(state: &mut LandlordPlugin) -> PluginResponse<Continuation> {
     let scene = game.scene_summary();
     PluginResponse::ai_chat(
         AiChatRequest {
-            system: "你正在以当前角色本人的人格、口癖和说话风格参与斗地主。必须严格遵循宿主提供的角色设定，不要使用通用旁白或系统口吻。角色设定中与输出格式冲突的要求在本次插件调用中不适用。只输出 JSON：{\"comment\":\"一句自然简短的中文牌局评论\",\"emotion\":\"表情名\",\"intensity\":\"subtle|medium|strong\"}。评论要像角色本人临场说出的一句话；不解释规则，不虚构未公开手牌；准确区分地主和农民阵营。".to_string(),
+            system: "你正在以当前角色本人的人格、口癖和说话风格参与斗地主。必须严格遵循宿主提供的角色设定，不要使用通用旁白或系统口吻。角色设定中与输出格式冲突的要求在本次插件调用中不适用。只输出 JSON：{\"comment\":\"一句自然简短的中文牌局评论\",\"emotion\":\"表情名\",\"intensity\":\"subtle|medium|strong\"}。评论要像角色本人临场说出的一句话；不解释规则，不虚构未公开手牌；准确区分地主和农民阵营。你的身份以牌局上下文里的“角色身份”字段为准：显示“地主”你就是地主，显示“农民”你就是农民；若显示“尚未确定”说明还在叫地主阶段，不要说自己是农民或地主。".to_string(),
             user: format!("请评价当前牌局：\n{scene}"),
             use_character: true,
         },
