@@ -1,0 +1,550 @@
+import { memo, StrictMode, useEffect, useRef, useState } from 'react';
+import ReactDOM from 'react-dom/client';
+import { Crown, Lightbulb, LogOut, Play, RotateCcw, SkipForward } from 'lucide-react';
+import { closePluginWindow, invokePlugin } from './host';
+import { LandlordCard, LandlordSnapshot } from './types';
+import './styles.css';
+
+const USER_INDEX = 0;
+
+type PendingAction = 'starting' | 'bidding' | 'playing' | 'passing' | 'hinting' | null;
+
+function isMissingGameError(reason: unknown) {
+  return String(reason).includes('尚未开始斗地主牌局');
+}
+
+function pluginErrorMessage(reason: unknown) {
+  const message = String(reason);
+  if (message.includes('Plugin execution failed') || message.includes('Plugin runtime failed')) {
+    return '插件运行失败，请重新开始本局';
+  }
+  return message;
+}
+
+interface TachieAsset {
+  data_url: string;
+  width: number;
+  height: number;
+  size_pct: number;
+}
+
+interface CharacterProfile {
+  name: string;
+  prompt: string;
+  prompt_style: string;
+  default_emotion: string;
+  emotions: string[];
+  avatar: TachieAsset | null;
+}
+
+const CardFace = memo(
+  function CardFace({ card, compact = false }: { card: LandlordCard; compact?: boolean }) {
+    return (
+      <span className={`ll-card-face ${card.color} ${compact ? 'compact' : ''}`}>
+        <strong>{card.rank_label}</strong>
+        <span>{card.suit}</span>
+      </span>
+    );
+  },
+  // Snapshots rebuild card objects on every turn; compare the rendered fields
+  // so unchanged cards are skipped during re-renders.
+  (previous, next) =>
+    previous.card.id === next.card.id
+    && previous.card.rank === next.card.rank
+    && previous.card.rank_label === next.card.rank_label
+    && previous.card.suit === next.card.suit
+    && previous.card.color === next.card.color
+    && previous.compact === next.compact,
+);
+
+export default function LandlordApp() {
+  const [game, setGame] = useState<LandlordSnapshot | null>(null);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [pendingAction, setPendingAction] = useState<PendingAction>(null);
+  const [error, setError] = useState('');
+  const [characterImage, setCharacterImage] = useState('');
+  const profileRef = useRef<CharacterProfile | null>(null);
+  const profilePromiseRef = useRef<Promise<CharacterProfile> | null>(null);
+  const commentTurnsRef = useRef<Set<number>>(new Set());
+  const commentTimerRef = useRef<number | null>(null);
+  const actionLockRef = useRef<PendingAction>(null);
+  const mountedRef = useRef(true);
+  const gameVersionRef = useRef(0);
+
+  const beginAction = (action: Exclude<PendingAction, null>) => {
+    if (actionLockRef.current !== null) return false;
+    actionLockRef.current = action;
+    setPendingAction(action);
+    return true;
+  };
+
+  const endAction = (action: Exclude<PendingAction, null>) => {
+    if (actionLockRef.current !== action) return;
+    actionLockRef.current = null;
+    if (mountedRef.current) setPendingAction(null);
+  };
+
+  const requestCharacterComment = async (snapshot: LandlordSnapshot) => {
+    if (commentTurnsRef.current.has(snapshot.turn)) return;
+    commentTurnsRef.current.add(snapshot.turn);
+    if (commentTimerRef.current !== null) window.clearTimeout(commentTimerRef.current);
+    commentTimerRef.current = window.setTimeout(() => {
+      commentTimerRef.current = null;
+      void fireCharacterComment(snapshot);
+    }, 250);
+  };
+
+  const fireCharacterComment = async (snapshot: LandlordSnapshot) => {
+    try {
+      const next = await invokePlugin<LandlordSnapshot>('comment');
+      if (!mountedRef.current) return;
+      setGame((current) => (!current || next.turn >= current.turn ? next : current));
+    } catch (reason) {
+      commentTurnsRef.current.delete(snapshot.turn);
+      console.error('Unable to generate landlord character comment', reason);
+    }
+  };
+
+  const syncGame = async () => {
+    let current: LandlordSnapshot;
+    try {
+      current = await invokePlugin<LandlordSnapshot>('get_state');
+    } catch (reason) {
+      if (!isMissingGameError(reason)) throw reason;
+      commentTurnsRef.current.clear();
+      const seed = crypto.getRandomValues(new Uint32Array(2));
+      current = await invokePlugin<LandlordSnapshot>('start_game', {
+        seedHigh: seed[0],
+        seedLow: seed[1],
+      });
+    }
+    if (mountedRef.current) {
+      setGame(current);
+      setSelected(new Set());
+      setError('');
+      void requestCharacterComment(current);
+    }
+    return current;
+  };
+
+  const loadProfile = async (emotion?: string) => {
+    if (!emotion && profileRef.current) return profileRef.current;
+    if (!emotion && profilePromiseRef.current) return profilePromiseRef.current;
+    const request = invokePlugin<CharacterProfile>('profile', { emotion: emotion || '正常' });
+    if (!emotion) profilePromiseRef.current = request;
+    try {
+      const profile = await request;
+      profileRef.current = profile;
+      if (mountedRef.current) setCharacterImage(profile.avatar?.data_url || '');
+      return profile;
+    } finally {
+      if (!emotion) profilePromiseRef.current = null;
+    }
+  };
+
+  const startGame = async () => {
+    if (!beginAction('starting')) return;
+    setError('');
+    try {
+      commentTurnsRef.current.clear();
+      const seed = crypto.getRandomValues(new Uint32Array(2));
+      const next = await invokePlugin<LandlordSnapshot>('start_game', {
+        seedHigh: seed[0],
+        seedLow: seed[1],
+      });
+      if (mountedRef.current) {
+        gameVersionRef.current += 1;
+        setGame(next);
+        setSelected(new Set());
+        void loadProfile().catch(() => undefined);
+        void requestCharacterComment(next);
+      }
+    } catch (reason) {
+      if (mountedRef.current) setError(`开始牌局失败：${pluginErrorMessage(reason)}`);
+    } finally {
+      endAction('starting');
+    }
+  };
+
+  const recoverMissingGame = async () => {
+    try {
+      return await syncGame();
+    } catch (reason) {
+      if (mountedRef.current) setError(`恢复牌局失败：${pluginErrorMessage(reason)}`);
+      return null;
+    }
+  };
+
+  const submitBid = async (score: number, snapshot: LandlordSnapshot) => {
+    const next = await invokePlugin<LandlordSnapshot>('bid', { score, expectedTurn: snapshot.turn });
+    if (mountedRef.current) {
+      setGame(next);
+      setSelected(new Set());
+      setError('');
+      void requestCharacterComment(next);
+    }
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    (async () => {
+      try {
+        const version = gameVersionRef.current;
+        const existing = await invokePlugin<LandlordSnapshot>('get_state');
+        // Discard the restored snapshot when a newer game was started meanwhile.
+        if (mountedRef.current && version === gameVersionRef.current) {
+          setGame(existing);
+          void loadProfile().catch(() => undefined);
+        }
+      } catch {
+        // A missing game is the expected initial state.
+      }
+    })();
+    return () => {
+      mountedRef.current = false;
+      actionLockRef.current = null;
+      if (commentTimerRef.current !== null) window.clearTimeout(commentTimerRef.current);
+    };
+  }, []);
+
+  const closeWindow = async () => {
+    try {
+      await closePluginWindow();
+    } catch (reason) {
+      if (mountedRef.current) setError(`关闭窗口失败：${String(reason)}`);
+    }
+  };
+
+  const toggleCard = (id: number) => {
+    if (!game || game.current_player !== USER_INDEX || game.winner !== null || pendingAction !== null) return;
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+    setError('');
+  };
+
+  const playCards = async () => {
+    if (!game || selected.size === 0 || !beginAction('playing')) return;
+    setError('');
+    try {
+      const next = await invokePlugin<LandlordSnapshot>('play_cards', {
+        cardIds: [...selected],
+        expectedTurn: game.turn,
+      });
+      if (mountedRef.current) {
+        setGame(next);
+        setSelected(new Set());
+        void requestCharacterComment(next);
+      }
+    } catch (reason) {
+      const message = pluginErrorMessage(reason);
+      if (isMissingGameError(reason)) {
+        await recoverMissingGame();
+      } else if (message.includes('[state_conflict]')) {
+        try {
+          const recovered = await syncGame();
+          if (recovered && recovered.current_player === USER_INDEX) {
+            const next = await invokePlugin<LandlordSnapshot>('play_cards', {
+              cardIds: [...selected],
+              expectedTurn: recovered.turn,
+            });
+            if (mountedRef.current) {
+              setGame(next);
+              setSelected(new Set());
+              void requestCharacterComment(next);
+            }
+          }
+        } catch (syncReason) {
+          if (mountedRef.current) setError(`同步牌局失败：${String(syncReason)}`);
+        }
+      } else if (mountedRef.current) {
+        setError(message);
+      }
+    } finally {
+      endAction('playing');
+    }
+  };
+
+  const bidLandlord = async (score: number) => {
+    if (
+      !game
+      || game.phase !== 'bidding'
+      || game.current_player !== USER_INDEX
+      || !beginAction('bidding')
+    ) return;
+    setError('');
+    try {
+      await submitBid(score, game);
+    } catch (reason) {
+      const message = pluginErrorMessage(reason);
+      if (isMissingGameError(reason)) {
+        const recovered = await recoverMissingGame();
+        if (
+          recovered
+          && recovered.phase === 'bidding'
+          && recovered.current_player === USER_INDEX
+          && (score === 0 || score > recovered.highest_bid)
+        ) {
+          try {
+            await submitBid(score, recovered);
+          } catch (replayReason) {
+            if (mountedRef.current) setError(pluginErrorMessage(replayReason));
+          }
+        }
+      } else if (message.includes('[state_conflict]')) {
+        try {
+          await syncGame();
+          if (mountedRef.current) setError('');
+        } catch (syncReason) {
+          if (mountedRef.current) setError(`同步牌局失败：${String(syncReason)}`);
+        }
+      } else if (mountedRef.current) {
+        setError(message);
+      }
+    } finally {
+      endAction('bidding');
+    }
+  };
+
+  const passTurn = async () => {
+    if (!game) return;
+    if (!game.can_pass) {
+      setError('当前你拥有出牌权，必须出牌');
+      return;
+    }
+    if (!beginAction('passing')) return;
+    setError('');
+    try {
+      const next = await invokePlugin<LandlordSnapshot>('pass', { expectedTurn: game.turn });
+      if (mountedRef.current) {
+        setGame(next);
+        setSelected(new Set());
+        void requestCharacterComment(next);
+      }
+    } catch (reason) {
+      const message = pluginErrorMessage(reason);
+      if (isMissingGameError(reason)) {
+        await recoverMissingGame();
+      } else if (message.includes('[state_conflict]')) {
+        try {
+          const recovered = await syncGame();
+          if (recovered && recovered.can_pass && recovered.current_player === USER_INDEX) {
+            const next = await invokePlugin<LandlordSnapshot>('pass', { expectedTurn: recovered.turn });
+            if (mountedRef.current) {
+              setGame(next);
+              setSelected(new Set());
+              void requestCharacterComment(next);
+            }
+          }
+        } catch (syncReason) {
+          if (mountedRef.current) setError(`同步牌局失败：${String(syncReason)}`);
+        }
+      } else if (mountedRef.current) {
+        setError(message);
+      }
+    } finally {
+      endAction('passing');
+    }
+  };
+
+  const showHint = async () => {
+    if (!game) return;
+    if (!beginAction('hinting')) return;
+    setError('');
+    try {
+      const ids = await invokePlugin<number[]>('hint');
+      if (mountedRef.current) setSelected(new Set(ids));
+    } catch (reason) {
+      if (isMissingGameError(reason)) {
+        await recoverMissingGame();
+      } else if (mountedRef.current) {
+        setSelected(new Set());
+        setError(pluginErrorMessage(reason));
+      }
+    } finally {
+      endAction('hinting');
+    }
+  };
+
+  if (!game) {
+    return (
+      <main className="landlord-game ll-welcome">
+        <button className="ll-exit" type="button" onClick={() => void closeWindow()} aria-label="关闭斗地主">
+          <LogOut size={17} aria-hidden="true" />
+        </button>
+        <div className="ll-welcome-content">
+          <div className="ll-kicker">YRChat GAME TABLE</div>
+          <h1>斗地主</h1>
+          <p>你、YRChat 和电脑玩家同桌竞技</p>
+          <button className="ll-main-button" type="button" onClick={() => void startGame()} disabled={pendingAction === 'starting'}>
+            <Play size={17} fill="currentColor" aria-hidden="true" />
+            <span>{pendingAction === 'starting' ? '正在发牌' : '开始游戏'}</span>
+          </button>
+          {error && <div className="ll-error" role="alert">{error}</div>}
+        </div>
+      </main>
+    );
+  }
+
+  const bidding = game.phase === 'bidding';
+  const userTurn = !bidding && game.current_player === USER_INDEX && game.winner === null;
+  const userBidding = bidding && game.current_player === USER_INDEX;
+  const winner = game.winner === null ? null : game.players[game.winner];
+  const currentPlayerName = game.players[game.current_player]?.name ?? '其他玩家';
+  const gameplayPending = pendingAction === 'playing' || pendingAction === 'passing' || pendingAction === 'hinting';
+
+  return (
+    <main className="landlord-game">
+      <header className="ll-header">
+        <div>
+          <span className="ll-kicker">YRChat GAME TABLE</span>
+          <h1>斗地主</h1>
+        </div>
+        <div className="ll-bottom-cards" aria-label="地主底牌">
+          <span>底牌</span>
+          {bidding ? (
+            <div className="ll-hidden-cards" aria-label="等待叫地主后揭晓"><i /><i /><i /></div>
+          ) : game.bottom_cards.map((card) => <CardFace key={card.id} card={card} compact />)}
+        </div>
+        <button className="ll-exit" type="button" onClick={() => void closeWindow()} aria-label="关闭斗地主">
+          <LogOut size={17} aria-hidden="true" />
+        </button>
+      </header>
+
+      <section className="ll-table" aria-label="斗地主牌桌">
+        {game.players.slice(1).map((player, offset) => {
+          const index = offset + 1;
+          return (
+            <div key={player.name} className={`ll-player ll-player-${index} ${player.is_current ? 'current' : ''}`}>
+              <div className={`ll-avatar ${index === 1 && characterImage ? 'has-image' : ''}`}>
+                {index === 1 && characterImage ? <img src={characterImage} alt={`${player.name}的头像`} /> : player.name.slice(0, 1)}
+              </div>
+              <div>
+                <strong>{player.name}</strong>
+                <span>{player.card_count} 张</span>
+                {player.bid !== null && <span className="ll-bid">{player.bid === 0 ? '不叫' : `${player.bid} 分`}</span>}
+              </div>
+              {player.is_landlord && <Crown className="ll-crown" size={16} fill="currentColor" aria-label="地主" />}
+              {index === 1 && game.character_comment && (
+                <div className={`ll-character-comment ${game.reaction_intensity}`} role="status">{game.character_comment}</div>
+              )}
+            </div>
+          );
+        })}
+
+        <div className="ll-last-play">
+          {bidding ? (
+            <div className="ll-bidding-state">
+              <span>叫地主</span>
+              <strong>{game.highest_bid > 0 ? `当前最高 ${game.highest_bid} 分` : '等待第一位玩家叫分'}</strong>
+            </div>
+          ) : (
+            <div className="ll-action-grid">
+              {[1, 0, 2].map((index) => {
+                const action = game.player_actions[index];
+                return (
+                  <div key={index} className={`ll-action ll-action-${index} ${action.turn === null ? 'empty' : ''}`}>
+                    <span>{game.players[index].name}</span>
+                    {action.passed ? (
+                      <strong>不出</strong>
+                    ) : action.cards.length > 0 ? (
+                      <div className="ll-played-cards">
+                        {action.cards.map((card) => <CardFace key={card.id} card={card} compact />)}
+                      </div>
+                    ) : (
+                      <i>等待出牌</i>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className={`ll-player ll-player-user ${userTurn ? 'current' : ''}`}>
+          <div className="ll-avatar">你</div>
+          <div>
+            <strong>你</strong>
+            <span>{game.user_hand.length} 张</span>
+            {game.players[USER_INDEX].bid !== null && <span className="ll-bid">{game.players[USER_INDEX].bid === 0 ? '不叫' : `${game.players[USER_INDEX].bid} 分`}</span>}
+          </div>
+          {game.players[USER_INDEX].is_landlord && <Crown className="ll-crown" size={16} fill="currentColor" aria-label="地主" />}
+        </div>
+
+        <div className="ll-message" role="status">
+          {pendingAction === 'bidding' ? '正在提交叫分...' : gameplayPending ? '正在处理操作...' : game.message}
+        </div>
+      </section>
+
+      <section className="ll-hand-area">
+        <div className="ll-hand" aria-label="你的手牌">
+          {game.user_hand.map((card) => (
+            <button
+              key={card.id}
+              className={`ll-card ${selected.has(card.id) ? 'selected' : ''}`}
+              type="button"
+              aria-label={`${card.suit}${card.rank_label}`}
+              aria-pressed={selected.has(card.id)}
+              onClick={() => toggleCard(card.id)}
+              disabled={!userTurn || gameplayPending}
+            >
+              <CardFace card={card} />
+            </button>
+          ))}
+        </div>
+        <div className="ll-controls">
+          {bidding ? (userBidding ? <>
+            <button type="button" onClick={() => void bidLandlord(0)} disabled={pendingAction !== null}>不叫</button>
+            {[1, 2, 3].map((score) => (
+              <button
+                key={score}
+                className={score === 3 ? 'primary' : ''}
+                type="button"
+                onClick={() => void bidLandlord(score)}
+                disabled={pendingAction !== null || score <= game.highest_bid}
+              >
+                {score} 分
+              </button>
+            ))}
+          </> : <div className="ll-bid-waiting">等待 <strong>{currentPlayerName}</strong> 叫分</div>) : <>
+          <button type="button" onClick={() => void showHint()} disabled={!userTurn || gameplayPending}>
+            <Lightbulb size={16} aria-hidden="true" />提示
+          </button>
+          <button type="button" onClick={() => void passTurn()} disabled={!userTurn || gameplayPending}>
+            <SkipForward size={16} aria-hidden="true" />不出
+          </button>
+          <button className="primary" type="button" onClick={() => void playCards()} disabled={!userTurn || gameplayPending || selected.size === 0}>
+            出牌
+          </button>
+          </>}
+        </div>
+        {error && <div className="ll-error" role="alert">{error}</div>}
+      </section>
+
+      {winner && (
+        <div className="ll-result" role="dialog" aria-label="牌局结果">
+          <div>
+            <span>{game.winner === USER_INDEX ? '本局胜利' : '本局结束'}</span>
+            <h2>{winner.name}获胜</h2>
+            <p>{winner.is_landlord ? '地主拿下了这一局' : '农民阵营成功合作'}</p>
+            <button className="ll-main-button" type="button" onClick={() => void startGame()} disabled={pendingAction === 'starting'}>
+              <RotateCcw size={16} aria-hidden="true" />再来一局
+            </button>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}
+
+document.body.className = 'landlord';
+const root = document.getElementById('root');
+if (!root) throw new Error('Missing plugin root element');
+ReactDOM.createRoot(root).render(
+  <StrictMode>
+    <LandlordApp />
+  </StrictMode>,
+);

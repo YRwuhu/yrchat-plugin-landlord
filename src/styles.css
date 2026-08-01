@@ -1,0 +1,581 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+
+:root {
+  --ui-accent: #4f8cff;
+  --ui-accent-strong: #3976e8;
+  --ui-success: #2fb67c;
+  --ui-danger: #e45d68;
+  --ui-panel: rgba(18, 21, 27, 0.42);
+  --ui-control: rgba(255, 255, 255, 0.08);
+  --ui-control-hover: rgba(255, 255, 255, 0.12);
+  --ui-border: rgba(255, 255, 255, 0.16);
+  --ui-text: #f5f7fa;
+  --ui-text-muted: rgba(245, 247, 250, 0.65);
+  --ui-sidebar-text: #f5f7fa;
+  --ui-radius-sm: 5px;
+  --ui-radius: 8px;
+  --ui-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* Dou Dizhu */
+.landlord {
+  background: #102a23;
+}
+
+.landlord-game {
+  position: relative;
+  display: grid;
+  width: 100%;
+  height: 100%;
+  grid-template-rows: 68px minmax(0, 1fr) 216px;
+  overflow: hidden;
+  color: #f7fbf9;
+  background: #176b55;
+  user-select: none;
+}
+
+.ll-header {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  padding: 10px 18px;
+  background: #112f27;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.ll-header h1,
+.ll-welcome h1 {
+  margin: 1px 0 0;
+  font-size: 20px;
+  line-height: 1.2;
+}
+
+.ll-kicker {
+  color: rgba(224, 245, 237, 0.55);
+  font-family: "Segoe UI", sans-serif;
+  font-size: 9px;
+  letter-spacing: 0;
+}
+
+.ll-exit {
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  color: rgba(240, 250, 246, 0.7);
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.ll-bottom-cards {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ll-bottom-cards > span:first-child {
+  margin-right: 4px;
+  color: rgba(240, 250, 246, 0.55);
+  font-size: 10px;
+}
+
+.ll-hidden-cards {
+  display: flex;
+  gap: 4px;
+}
+
+.ll-hidden-cards i {
+  width: 38px;
+  height: 54px;
+  background: repeating-linear-gradient(45deg, #b93e49 0 3px, #d85d66 3px 6px);
+  border: 2px solid #f8f5ee;
+  border-radius: 5px;
+  box-shadow: 0 2px 5px rgba(9, 35, 27, 0.2);
+}
+
+.ll-table {
+  position: relative;
+  min-height: 0;
+  background: radial-gradient(circle at 50% 48%, #26836b 0, #176b55 68%);
+  box-shadow: inset 0 0 80px rgba(4, 35, 27, 0.22);
+}
+
+.ll-player {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 132px;
+  padding: 8px 10px;
+  background: rgba(7, 44, 35, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 7px;
+}
+
+.ll-player-1 {
+  top: 18px;
+  left: 18px;
+}
+
+.ll-player-2 {
+  top: 18px;
+  right: 18px;
+}
+
+.ll-player-user {
+  bottom: 12px;
+  left: 18px;
+}
+
+.ll-player.current {
+  border-color: #f3cf69;
+  box-shadow: 0 0 0 2px rgba(243, 207, 105, 0.18);
+}
+
+.ll-character-comment {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 10px;
+  z-index: 3;
+  width: max-content;
+  max-width: 220px;
+  padding: 8px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 6px;
+  background: rgba(24, 30, 31, 0.92);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 12px;
+  line-height: 1.45;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+
+.ll-character-comment::before {
+  content: '';
+  position: absolute;
+  bottom: 100%;
+  left: 18px;
+  border: 6px solid transparent;
+  border-bottom-color: rgba(24, 30, 31, 0.92);
+}
+
+.ll-avatar {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  place-items: center;
+  color: #17362e;
+  background: #e8f1ed;
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.ll-avatar.has-image {
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.92);
+}
+
+.ll-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  animation: ll-emotion-in 300ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes ll-emotion-in {
+  from { opacity: 0; transform: scale(0.94); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.ll-character-comment.strong {
+  border-color: rgba(243, 207, 105, 0.75);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22), 0 0 0 2px rgba(243, 207, 105, 0.12);
+}
+
+.ll-player > div:nth-child(2) {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ll-player strong {
+  font-size: 12px;
+}
+
+.ll-player span {
+  color: rgba(239, 250, 246, 0.62);
+  font-size: 10px;
+}
+
+.ll-player span.ll-bid {
+  color: #f3cf69;
+  font-weight: 650;
+}
+
+.ll-crown {
+  margin-left: auto;
+  color: #f3cf69;
+}
+
+.ll-last-play {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: flex;
+  width: min(680px, calc(100% - 330px));
+  min-height: 110px;
+  align-items: center;
+  flex-direction: column;
+  gap: 10px;
+  transform: translate(-50%, -50%);
+}
+
+.ll-action-grid {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ll-action {
+  display: flex;
+  min-width: 0;
+  min-height: 104px;
+  align-items: center;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding: 9px;
+  background: rgba(7, 44, 35, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 7px;
+}
+
+.ll-action > span {
+  color: rgba(239, 250, 246, 0.62);
+  font-size: 10px;
+}
+
+.ll-action > strong {
+  color: rgba(239, 250, 246, 0.7);
+  font-size: 13px;
+}
+
+.ll-action > i {
+  color: rgba(239, 250, 246, 0.34);
+  font-size: 10px;
+  font-style: normal;
+}
+
+.ll-last-play > span {
+  color: rgba(239, 250, 246, 0.62);
+  font-size: 11px;
+}
+
+.ll-bidding-state {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 7px;
+  padding: 14px 22px;
+  background: rgba(7, 44, 35, 0.44);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 7px;
+}
+
+.ll-bidding-state span {
+  color: rgba(239, 250, 246, 0.58);
+  font-size: 11px;
+}
+
+.ll-bidding-state strong {
+  color: #f3cf69;
+  font-size: 15px;
+}
+
+.ll-played-cards {
+  display: flex;
+  max-width: 100%;
+  justify-content: center;
+  padding: 0 14px;
+}
+
+.ll-played-cards .ll-card-face + .ll-card-face {
+  margin-left: -18px;
+}
+
+.ll-message {
+  position: absolute;
+  right: 18px;
+  bottom: 16px;
+  max-width: 360px;
+  color: rgba(244, 253, 249, 0.78);
+  font-size: 11px;
+}
+
+.ll-hand-area {
+  position: relative;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) 40px;
+  padding: 8px 18px 10px;
+  background: #e9edeb;
+  border-top: 1px solid rgba(0, 0, 0, 0.15);
+}
+
+.ll-hand {
+  display: flex;
+  min-width: 0;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 20px 50px 4px;
+}
+
+.ll-card {
+  position: relative;
+  width: 66px;
+  height: 96px;
+  flex: 0 0 66px;
+  padding: 0;
+  background: #fff;
+  border: 1px solid #c9cecc;
+  border-radius: 6px;
+  box-shadow: 0 3px 8px rgba(24, 35, 31, 0.18);
+  cursor: pointer;
+  transition: transform 130ms ease, box-shadow 130ms ease;
+}
+
+.ll-card + .ll-card {
+  margin-left: clamp(-42px, -3.2vw, -28px);
+}
+
+.ll-card.selected {
+  z-index: 2;
+  margin-right: 14px;
+  transform: translateY(-12px);
+  box-shadow: 0 8px 14px rgba(24, 35, 31, 0.22), 0 0 0 2px #e6b84f;
+}
+
+.ll-card.selected + .ll-card {
+  margin-left: clamp(-28px, -2vw, -18px);
+}
+
+.ll-card:disabled {
+  cursor: default;
+}
+
+.ll-card-face {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: flex-start;
+  flex-direction: column;
+  padding: 7px;
+  color: #202522;
+  background: #fff;
+  border-radius: 5px;
+}
+
+.ll-card-face.red {
+  color: #d44954;
+}
+
+.ll-card-face strong {
+  font-family: "Segoe UI", sans-serif;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.ll-card-face > span {
+  margin-top: 3px;
+  font-size: 17px;
+  line-height: 1;
+}
+
+.ll-card-face.compact {
+  width: 38px;
+  height: 54px;
+  padding: 5px;
+  border: 1px solid rgba(24, 35, 31, 0.14);
+  box-shadow: 0 2px 5px rgba(9, 35, 27, 0.15);
+}
+
+.ll-card-face.compact strong,
+.ll-card-face.compact > span {
+  font-size: 11px;
+}
+
+.ll-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+.ll-controls button,
+.ll-main-button {
+  display: inline-flex;
+  min-width: 82px;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 13px;
+  color: #385047;
+  background: #fff;
+  border: 1px solid #c5cfcb;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ll-controls button.primary,
+.ll-main-button {
+  color: #fff;
+  background: #d34b55;
+  border-color: #bd3e48;
+}
+
+.ll-controls button:disabled,
+.ll-main-button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.ll-error {
+  color: #ffd2d6;
+  font-size: 11px;
+  text-align: center;
+}
+
+.ll-hand-area > .ll-error {
+  position: absolute;
+  right: 18px;
+  bottom: 20px;
+  max-width: 280px;
+  color: #b6323d;
+}
+
+.ll-welcome {
+  display: grid;
+  grid-template-rows: 1fr;
+  place-items: center;
+  background: radial-gradient(circle at 50% 45%, #267e67, #112f27 72%);
+}
+
+.ll-welcome > .ll-exit {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+}
+
+.ll-welcome-content {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 10px;
+  text-align: center;
+}
+
+.ll-welcome-content h1 {
+  font-size: 40px;
+}
+
+.ll-welcome-content p {
+  margin-bottom: 12px;
+  color: rgba(239, 250, 246, 0.66);
+  font-size: 13px;
+}
+
+.ll-result {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  background: rgba(8, 29, 23, 0.48);
+}
+
+.ll-result > div {
+  width: min(340px, calc(100vw - 40px));
+  padding: 28px;
+  color: #24332d;
+  background: #f5f7f6;
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  border-radius: 8px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+  text-align: center;
+}
+
+.ll-result span,
+.ll-result p {
+  color: #68766f;
+  font-size: 12px;
+}
+
+.ll-result h2 {
+  margin: 5px 0 7px;
+  font-size: 23px;
+}
+
+.ll-result .ll-main-button {
+  margin-top: 18px;
+}
+
+@media (max-height: 660px) {
+  .landlord-game {
+    grid-template-rows: 60px minmax(0, 1fr) 190px;
+  }
+
+  .ll-card {
+    width: 58px;
+    height: 84px;
+    flex-basis: 58px;
+  }
+
+  .ll-card + .ll-card {
+    margin-left: -29px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ll-card {
+    transition: none;
+  }
+}
+
+.ll-bid-waiting {
+  display: flex;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: #60736c;
+  font-size: 12px;
+}
+
+.ll-bid-waiting strong {
+  color: #284b40;
+}

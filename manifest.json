@@ -1,0 +1,30 @@
+{
+  "id": "dev.yrchat.landlord",
+  "name": "斗地主",
+  "description": "与 YRChat 和电脑玩家同桌竞技，支持角色化牌局评论。",
+  "version": "1.1.9",
+  "api_version": 1,
+  "kind": "app",
+  "engines": { "yrchat": ">=0.3.0 <1.0.0" },
+  "runtime": { "frontend": "yrchat-react@1" },
+  "provides": {},
+  "requires": { "ai.openai-compatible": "^1.0.0" },
+  "optional_requires": {},
+  "reset_on_close": false,
+  "entry": "component.wasm",
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "YRChat 斗地主",
+    "width": 1080,
+    "height": 720,
+    "min_width": 900,
+    "min_height": 620,
+    "resizable": true
+  },
+  "permissions": {
+    "ai_chat": true,
+    "ai_vision": false,
+    "character_context": true,
+    "network": []
+  }
+}
