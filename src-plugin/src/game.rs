@@ -1,7 +1,6 @@
 //! Deterministic Dou Dizhu rules, game state, and legal-move AI.
 
 use serde::Serialize;
-// Ordering import removed
 use std::collections::{BTreeMap, HashSet};
 
 const USER: usize = 0;
@@ -185,6 +184,14 @@ impl LandlordGame {
         }
     }
 
+    fn scene_player_label(&self, player: usize) -> String {
+        match player {
+            0 => "座位0【用户】".to_string(),
+            1 => format!("座位1【角色本人：{}】", self.character_name),
+            _ => "座位2【电脑玩家】".to_string(),
+        }
+    }
+
     pub fn snapshot(&self) -> LandlordSnapshot {
         LandlordSnapshot {
             user_hand: self.hands[USER].iter().copied().map(public_card).collect(),
@@ -274,21 +281,31 @@ impl LandlordGame {
                 .as_ref()
                 .map(combo_description)
                 .unwrap_or_else(|| format!("{}张牌", self.last_play.len()));
-            format!(
-                "{}刚打出{combo}",
-                self.last_player
-                    .map(|player| self.player_name(player))
-                    .unwrap_or("未知玩家")
-            )
+            let cards = self
+                .last_play
+                .iter()
+                .map(|card| {
+                    format!(
+                        "{}{}",
+                        SUIT_LABELS[card.suit as usize], RANK_LABELS[card.rank as usize]
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            let player = self
+                .last_player
+                .map(|player| self.scene_player_label(player))
+                .unwrap_or_else(|| "未知座位".to_string());
+            format!("{player}刚打出{combo}，公开牌面：{cards}")
         };
         let landlord_name = self
             .landlord
-            .map(|player| self.player_name(player))
-            .unwrap_or("尚未确定");
+            .map(|player| self.scene_player_label(player))
+            .unwrap_or_else(|| "尚未确定".to_string());
         let current_name = if self.winner.is_some() {
-            "牌局已结束"
+            "牌局已结束".to_string()
         } else {
-            self.player_name(self.current_player)
+            self.scene_player_label(self.current_player)
         };
         let outcome = self
             .winner
@@ -296,7 +313,7 @@ impl LandlordGame {
                 let character_won = self.same_team(1, winner);
                 format!(
                     "{}获胜；角色阵营{}",
-                    self.player_name(winner),
+                    self.scene_player_label(winner),
                     if character_won { "获胜" } else { "失败" }
                 )
             })
@@ -307,7 +324,8 @@ impl LandlordGame {
             self.recent_events.join("\n")
         };
         format!(
-            "角色身份：{role}\n地主：{landlord_name}\n角色剩余手牌：{}张\n用户剩余手牌：{}张\n电脑玩家剩余手牌：{}张\n当前行动者：{current_name}\n胜负结果：{outcome}\n最后公开动作：{last_action}\n本轮完整事件：\n{events}\n当前轮次：{}",
+            "座位映射：座位0=用户；座位1=你本人（角色：{}）；座位2=电脑玩家。以下动作的座位号是唯一的出牌者标识，必须照录归属。牌面只会出现在公开动作中；所有手牌具体内容都对你隐藏，剩余张数不能用来推断牌面。\n角色身份：{role}\n地主：{landlord_name}\n角色剩余手牌：{}张\n用户剩余手牌：{}张\n电脑玩家剩余手牌：{}张\n当前行动者：{current_name}\n胜负结果：{outcome}\n最后公开动作：{last_action}\n本轮完整事件（每条动作均显式标明出牌座位和公开牌面）：\n{events}\n当前轮次：{}",
+            self.character_name,
             self.hands[1].len(), self.hands[0].len(), self.hands[2].len(), self.turn
         )
     }
@@ -317,7 +335,11 @@ impl LandlordGame {
             .is_some_and(|landlord| (first == landlord) == (second == landlord))
     }
 
-    pub fn play_user_cards(&mut self, card_ids: &[u8], expected_turn: Option<u32>) -> Result<(), String> {
+    pub fn play_user_cards(
+        &mut self,
+        card_ids: &[u8],
+        expected_turn: Option<u32>,
+    ) -> Result<(), String> {
         if expected_turn.is_some_and(|turn| turn != self.turn) {
             return Err("[state_conflict] 牌局状态已经更新".into());
         }
@@ -432,12 +454,24 @@ impl LandlordGame {
         self.consecutive_passes = 0;
         let pressure = previous_player
             .filter(|previous| *previous != player)
-            .map(|previous| format!("，压过了{}", self.player_name(previous)))
+            .map(|previous| format!("，压过了{}", self.scene_player_label(previous)))
             .unwrap_or_default();
+        let card_labels = self
+            .last_play
+            .iter()
+            .map(|card| {
+                format!(
+                    "{}{}",
+                    SUIT_LABELS[card.suit as usize], RANK_LABELS[card.rank as usize]
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
         self.recent_events.push(format!(
-            "{}打出{}{}，剩余{}张",
-            self.player_name(player),
+            "动作=出牌；出牌座位={}；牌型={}；公开牌面={}{}；该座位剩余{}张",
+            self.scene_player_label(player),
             combo_text,
+            card_labels,
             pressure,
             remaining
         ));
@@ -466,7 +500,7 @@ impl LandlordGame {
             self.reaction_intensity = "strong".to_string();
             self.recent_events.push(format!(
                 "牌局结束：{}获胜，角色阵营{}",
-                self.player_name(player),
+                self.scene_player_label(player),
                 if character_won { "获胜" } else { "失败" }
             ));
             return;
@@ -482,8 +516,10 @@ impl LandlordGame {
             turn: Some(self.turn),
         };
         self.message = format!("{}选择不出", self.player_name(player));
-        self.recent_events
-            .push(format!("{}选择不出", self.player_name(player)));
+        self.recent_events.push(format!(
+            "动作=不出；行动座位={}",
+            self.scene_player_label(player)
+        ));
         if player == 1 {
             self.character_comment = Some("这轮先让一下，我再找机会".to_string());
         }
@@ -521,8 +557,10 @@ impl LandlordGame {
             self.highest_bid = score;
             self.highest_bidder = Some(player);
             self.message = format!("{}叫 {} 分", self.player_name(player), score);
-            self.recent_events
-                .push(format!("{}叫{}分", self.player_name(player), score));
+            self.recent_events.push(format!(
+                "动作=叫地主；行动座位={}；叫分={score}",
+                self.scene_player_label(player)
+            ));
             if player == 1 {
                 self.character_comment = Some(
                     if score == 3 {
@@ -535,8 +573,10 @@ impl LandlordGame {
             }
         } else {
             self.message = format!("{}不叫", self.player_name(player));
-            self.recent_events
-                .push(format!("{}不叫地主", self.player_name(player)));
+            self.recent_events.push(format!(
+                "动作=不叫；行动座位={}",
+                self.scene_player_label(player)
+            ));
             if player == 1 {
                 self.character_comment = Some("这副牌不适合冒险，当农民更稳".to_string());
             }
@@ -730,8 +770,7 @@ fn sort_cards(cards: &mut [Card]) {
 
 /// Static per-rank labels indexed by card rank (3..=17).
 const RANK_LABELS: [&str; 18] = [
-    "", "", "", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A", "2",
-    "小王", "大王",
+    "", "", "", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A", "2", "小王", "大王",
 ];
 
 /// Static per-suit labels indexed by card suit (0..=5).
@@ -942,9 +981,7 @@ fn find_kind_play(groups: &[(u8, Vec<Card>)], previous: &Combo) -> Option<Vec<Ca
                 .iter()
                 .find(|(rank, group)| *rank > primary && group.len() >= 3)?;
             cards.extend_from_slice(&triple[..3]);
-            let (_, kicker_group) = groups
-                .iter()
-                .find(|(rank, _)| *rank != *triple_rank)?;
+            let (_, kicker_group) = groups.iter().find(|(rank, _)| *rank != *triple_rank)?;
             cards.push(kicker_group[0]);
         }
         ComboKind::TriplePair => {
@@ -963,9 +1000,9 @@ fn find_kind_play(groups: &[(u8, Vec<Card>)], previous: &Combo) -> Option<Vec<Ca
                 let end = start + length - 1;
                 end as u8 > primary
                     && (0..length).all(|offset| {
-                        groups
-                            .iter()
-                            .any(|(rank, group)| *rank as usize == start + offset && !group.is_empty())
+                        groups.iter().any(|(rank, group)| {
+                            *rank as usize == start + offset && !group.is_empty()
+                        })
                     })
             })?;
             for offset in 0..length {
@@ -981,9 +1018,9 @@ fn find_kind_play(groups: &[(u8, Vec<Card>)], previous: &Combo) -> Option<Vec<Ca
                 let end = start + length - 1;
                 end as u8 > primary
                     && (0..length).all(|offset| {
-                        groups
-                            .iter()
-                            .any(|(rank, group)| *rank as usize == start + offset && group.len() >= 2)
+                        groups.iter().any(|(rank, group)| {
+                            *rank as usize == start + offset && group.len() >= 2
+                        })
                     })
             })?;
             for offset in 0..length {
@@ -999,9 +1036,9 @@ fn find_kind_play(groups: &[(u8, Vec<Card>)], previous: &Combo) -> Option<Vec<Ca
                 let end = start + length - 1;
                 end as u8 > primary
                     && (0..length).all(|offset| {
-                        groups
-                            .iter()
-                            .any(|(rank, group)| *rank as usize == start + offset && group.len() >= 3)
+                        groups.iter().any(|(rank, group)| {
+                            *rank as usize == start + offset && group.len() >= 3
+                        })
                     })
             })?;
             for offset in 0..length {
@@ -1017,9 +1054,9 @@ fn find_kind_play(groups: &[(u8, Vec<Card>)], previous: &Combo) -> Option<Vec<Ca
                 let end = start + length - 1;
                 end as u8 > primary
                     && (0..length).all(|offset| {
-                        groups
-                            .iter()
-                            .any(|(rank, group)| *rank as usize == start + offset && group.len() >= 3)
+                        groups.iter().any(|(rank, group)| {
+                            *rank as usize == start + offset && group.len() >= 3
+                        })
                     })
             })?;
             for offset in 0..length {
@@ -1049,9 +1086,9 @@ fn find_kind_play(groups: &[(u8, Vec<Card>)], previous: &Combo) -> Option<Vec<Ca
                 let end = start + length - 1;
                 end as u8 > primary
                     && (0..length).all(|offset| {
-                        groups
-                            .iter()
-                            .any(|(rank, group)| *rank as usize == start + offset && group.len() >= 3)
+                        groups.iter().any(|(rank, group)| {
+                            *rank as usize == start + offset && group.len() >= 3
+                        })
                     })
             })?;
             for offset in 0..length {
@@ -1194,8 +1231,6 @@ fn leading_play(hand: &[Card]) -> Option<Vec<Card>> {
     hand.first().copied().map(|card| vec![card])
 }
 
-
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1256,7 +1291,10 @@ mod tests {
         let combo = classify(&play).expect("hint must be a legal combo");
         assert_eq!(combo.kind, ComboKind::Straight);
         assert!(beats(&combo, &low));
-        assert_eq!(combo.primary_rank, 8, "the smallest covering straight is expected");
+        assert_eq!(
+            combo.primary_rank, 8,
+            "the smallest covering straight is expected"
+        );
 
         // A high-rank bomb must be found when it is the only way to beat a pair.
         let hand = cards(&[5, 5, 5, 5, 11, 12, 13, 14]);
@@ -1356,8 +1394,8 @@ mod tests {
         game.apply_play(1, vec![winning_card], classify(&[winning_card]).unwrap());
 
         let scene = game.scene_summary();
-        assert!(scene.contains("测试角色获胜；角色阵营获胜"));
-        assert!(scene.contains("牌局结束：测试角色获胜，角色阵营获胜"));
+        assert!(scene.contains("座位1【角色本人：测试角色】获胜；角色阵营获胜"));
+        assert!(scene.contains("牌局结束：座位1【角色本人：测试角色】获胜，角色阵营获胜"));
         assert_eq!(
             game.character_comment.as_deref(),
             Some("结束了，这局是我赢了")
@@ -1443,9 +1481,6 @@ mod tests {
             game.phase = GamePhase::Playing;
             game.hands[landlord].extend(game.bottom_cards.iter().copied());
             let scene = game.scene_summary();
-            println!("[landlord={landlord}]
-{scene}
----");
             assert!(
                 scene.contains(&format!("角色身份：{expected}")),
                 "landlord={landlord} should report 角色身份：{expected}
@@ -1454,4 +1489,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn scene_summary_keeps_character_play_cards_owned_by_seat_one() {
+        let mut game = LandlordGame::new_with_name_and_seed("测试角色".to_string(), 7);
+        let own_card = game.hands[1][0];
+        game.hands[1] = vec![own_card];
+        game.landlord = Some(1);
+        game.phase = GamePhase::Playing;
+        game.current_player = 1;
+        game.last_play.clear();
+        game.last_combo = None;
+        game.last_player = None;
+        game.recent_events.clear();
+
+        game.apply_play(1, vec![own_card], super::classify(&[own_card]).unwrap());
+
+        let scene = game.scene_summary();
+        let card_label = format!(
+            "{}{}",
+            super::SUIT_LABELS[own_card.suit as usize],
+            super::RANK_LABELS[own_card.rank as usize]
+        );
+        assert!(scene.contains("最后公开动作：座位1【角色本人：测试角色】"));
+        assert!(scene.contains(&format!("公开牌面：{card_label}")));
+        assert!(scene.contains("动作=出牌；出牌座位=座位1【角色本人：测试角色】"));
+        assert!(!scene.contains("出牌座位=座位0【用户】"));
+        assert_eq!(game.last_player, Some(1));
+    }
 }

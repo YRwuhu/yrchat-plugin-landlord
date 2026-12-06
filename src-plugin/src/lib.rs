@@ -13,16 +13,19 @@ use yrchat_plugin_sdk::{
 #[derive(Default)]
 struct LandlordPlugin {
     game: Option<LandlordGame>,
+    generation: u64,
 }
 
 #[derive(Deserialize, Serialize)]
 enum Continuation {
     Comment {
+        generation: u64,
         turn: u32,
         fallback: String,
         intensity: String,
     },
     TachieEmotion {
+        generation: u64,
         turn: u32,
     },
     Profile,
@@ -63,11 +66,12 @@ fn request_comment(state: &mut LandlordPlugin) -> PluginResponse<Continuation> {
     let scene = game.scene_summary();
     PluginResponse::ai_chat(
         AiChatRequest {
-            system: "你正在以当前角色本人的人格、口癖和说话风格参与斗地主。必须严格遵循宿主提供的角色设定，不要使用通用旁白或系统口吻。角色设定中与输出格式冲突的要求在本次插件调用中不适用。只输出 JSON：{\"comment\":\"一句自然简短的中文牌局评论\",\"emotion\":\"表情名\",\"intensity\":\"subtle|medium|strong\"}。评论要像角色本人临场说出的一句话；不解释规则，不虚构未公开手牌；准确区分地主和农民阵营。你的身份以牌局上下文里的“角色身份”字段为准：显示“地主”你就是地主，显示“农民”你就是农民；若显示“尚未确定”说明还在叫地主阶段，不要说自己是农民或地主。".to_string(),
+            system: "你正在以当前角色本人的人格、口癖和说话风格参与斗地主。必须严格遵循宿主提供的角色设定，不要使用通用旁白或系统口吻。角色设定中与输出格式冲突的要求在本次插件调用中不适用。只输出 JSON：{\"comment\":\"一句自然简短的中文牌局评论\",\"emotion\":\"表情名\",\"intensity\":\"subtle|medium|strong\"}。评论要像角色本人临场说出的一句话；不解释规则，不虚构未公开手牌；准确区分地主和农民阵营。座位1是你本人，座位0才是用户，座位2是电脑玩家。每条出牌事件都按座位号标出实际出牌者，不能把座位1打出的牌归给用户或电脑玩家。你的身份以牌局上下文里的“角色身份”字段为准：显示“地主”你就是地主，显示“农民”你就是农民；若显示“尚未确定”说明还在叫地主阶段，不要说自己是农民或地主。".to_string(),
             user: format!("请评价当前牌局：\n{scene}"),
             use_character: true,
         },
         Continuation::Comment {
+            generation: state.generation,
             turn,
             fallback,
             intensity,
@@ -91,6 +95,7 @@ fn start_game(state: &mut LandlordPlugin, payload: &Value) -> PluginResponse<Con
         .unwrap_or("YRChat")
         .trim();
     let name = if name.is_empty() { "YRChat" } else { name };
+    state.generation = state.generation.wrapping_add(1).max(1);
     state.game = Some(LandlordGame::new_with_name_and_seed(name.to_string(), seed));
     current_state(state)
 }
@@ -177,17 +182,27 @@ fn resume(
                 })
             }
         }
-        Continuation::TachieEmotion { turn: _ } => {
+        Continuation::TachieEmotion {
+            generation,
+            turn: _,
+        } => {
+            if generation != state.generation {
+                return current_state(state);
+            }
             let Some(game) = state.game.as_ref() else {
                 return error("尚未开始斗地主牌局");
             };
             snapshot(game)
         }
         Continuation::Comment {
+            generation,
             turn,
             fallback,
             intensity,
         } => {
+            if generation != state.generation {
+                return current_state(state);
+            }
             if !result.ok {
                 return error(if result.error.is_empty() {
                     "无法生成角色评论".to_string()
@@ -238,7 +253,7 @@ fn resume(
             }
             PluginResponse::character_emotion(
                 CharacterEmotionRequest { emotion },
-                Continuation::TachieEmotion { turn },
+                Continuation::TachieEmotion { generation, turn },
             )
         }
     }
@@ -406,5 +421,46 @@ mod tests {
             Some(GeneratedReaction { comment, emotion, .. })
                 if comment == "才、才不是特意提醒你的呢。" && emotion == "害羞"
         ));
+    }
+
+    #[test]
+    fn stale_comment_from_previous_game_cannot_change_the_new_game() {
+        let mut plugin = LandlordPlugin::default();
+        let _ = plugin.handle("start_game", json!({ "seedLow": 42 }));
+        let response = plugin.handle("comment", Value::Null);
+        let PluginResponse::Effect { continuation, .. } = response else {
+            panic!("comment should start an asynchronous request");
+        };
+
+        let _ = plugin.handle("start_game", json!({ "seedLow": 43 }));
+        let new_generation = plugin.generation;
+        let new_comment = plugin
+            .game
+            .as_ref()
+            .and_then(|game| game.character_comment())
+            .map(str::to_string);
+
+        let resumed = plugin.resume(
+            continuation,
+            PluginHostResult {
+                ok: true,
+                value: Value::String(
+                    r#"{"comment":"上一局的延迟评论。","emotion":"生气","intensity":"strong"}"#
+                        .to_string(),
+                ),
+                error: String::new(),
+            },
+        );
+
+        assert!(matches!(resumed, PluginResponse::Complete(_)));
+        assert_eq!(plugin.generation, new_generation);
+        assert_eq!(
+            plugin
+                .game
+                .as_ref()
+                .and_then(|game| game.character_comment())
+                .map(str::to_string),
+            new_comment
+        );
     }
 }

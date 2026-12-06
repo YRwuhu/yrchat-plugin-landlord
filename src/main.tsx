@@ -1,7 +1,7 @@
 import { memo, StrictMode, useEffect, useRef, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import { Crown, Lightbulb, LogOut, Play, RotateCcw, SkipForward } from 'lucide-react';
-import { closePluginWindow, invokePlugin } from './host';
+import { closePluginWindow, invokePlugin, publishDialogMessage } from './host';
 import { LandlordCard, LandlordSnapshot } from './types';
 import './styles.css';
 
@@ -65,7 +65,7 @@ export default function LandlordApp() {
   const [characterImage, setCharacterImage] = useState('');
   const profileRef = useRef<CharacterProfile | null>(null);
   const profilePromiseRef = useRef<Promise<CharacterProfile> | null>(null);
-  const commentTurnsRef = useRef<Set<number>>(new Set());
+  const commentTurnsRef = useRef<Set<string>>(new Set());
   const commentTimerRef = useRef<number | null>(null);
   const actionLockRef = useRef<PendingAction>(null);
   const mountedRef = useRef(true);
@@ -85,23 +85,42 @@ export default function LandlordApp() {
   };
 
   const requestCharacterComment = async (snapshot: LandlordSnapshot) => {
-    if (commentTurnsRef.current.has(snapshot.turn)) return;
-    commentTurnsRef.current.add(snapshot.turn);
+    const generation = gameVersionRef.current;
+    const commentKey = `${generation}:${snapshot.turn}`;
+    if (commentTurnsRef.current.has(commentKey)) return;
+    commentTurnsRef.current.add(commentKey);
     if (commentTimerRef.current !== null) window.clearTimeout(commentTimerRef.current);
     commentTimerRef.current = window.setTimeout(() => {
       commentTimerRef.current = null;
-      void fireCharacterComment(snapshot);
+      void fireCharacterComment(snapshot, generation);
     }, 250);
   };
 
-  const fireCharacterComment = async (snapshot: LandlordSnapshot) => {
+  const fireCharacterComment = async (snapshot: LandlordSnapshot, generation: number) => {
+    const commentKey = `${generation}:${snapshot.turn}`;
     try {
       const next = await invokePlugin<LandlordSnapshot>('comment');
-      if (!mountedRef.current) return;
-      setGame((current) => (!current || next.turn >= current.turn ? next : current));
+      if (!mountedRef.current || generation !== gameVersionRef.current) return;
+      setGame((current) => (
+        generation === gameVersionRef.current && current && next.turn >= current.turn
+          ? next
+          : current
+      ));
+      if (next.turn === snapshot.turn && next.character_comment) {
+        void publishDialogMessage(next.character_comment, next.character_emotion || '正常')
+          .catch((reason) => console.error('Unable to publish landlord character comment', reason));
+      }
     } catch (reason) {
-      commentTurnsRef.current.delete(snapshot.turn);
+      commentTurnsRef.current.delete(commentKey);
       console.error('Unable to generate landlord character comment', reason);
+    }
+  };
+
+  const invalidateCharacterComments = () => {
+    commentTurnsRef.current.clear();
+    if (commentTimerRef.current !== null) {
+      window.clearTimeout(commentTimerRef.current);
+      commentTimerRef.current = null;
     }
   };
 
@@ -111,7 +130,8 @@ export default function LandlordApp() {
       current = await invokePlugin<LandlordSnapshot>('get_state');
     } catch (reason) {
       if (!isMissingGameError(reason)) throw reason;
-      commentTurnsRef.current.clear();
+      invalidateCharacterComments();
+      gameVersionRef.current += 1;
       const seed = crypto.getRandomValues(new Uint32Array(2));
       current = await invokePlugin<LandlordSnapshot>('start_game', {
         seedHigh: seed[0],
@@ -146,14 +166,14 @@ export default function LandlordApp() {
     if (!beginAction('starting')) return;
     setError('');
     try {
-      commentTurnsRef.current.clear();
+      invalidateCharacterComments();
+      gameVersionRef.current += 1;
       const seed = crypto.getRandomValues(new Uint32Array(2));
       const next = await invokePlugin<LandlordSnapshot>('start_game', {
         seedHigh: seed[0],
         seedLow: seed[1],
       });
       if (mountedRef.current) {
-        gameVersionRef.current += 1;
         setGame(next);
         setSelected(new Set());
         void loadProfile().catch(() => undefined);
