@@ -2,7 +2,7 @@
   "id": "dev.yrchat.landlord",
   "name": "斗地主",
   "description": "与 YRChat 和电脑玩家同桌竞技，支持角色化牌局评论。",
-  "version": "1.1.12",
+  "version": "1.2.0",
   "api_version": 1,
   "kind": "app",
   "engines": { "yrchat": ">=0.5.1 <1.0.0" },

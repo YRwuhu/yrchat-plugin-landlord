@@ -1,24 +1,19 @@
 import { memo, StrictMode, useEffect, useRef, useState } from 'react';
 import ReactDOM from 'react-dom/client';
-import { Crown, Lightbulb, LogOut, Play, RotateCcw, SkipForward } from 'lucide-react';
+import { Crown, Lightbulb, Play, RotateCcw, SkipForward, X } from 'lucide-react';
 import { closePluginWindow, invokePlugin, publishDialogMessage } from './host';
-import { LandlordCard, LandlordSnapshot } from './types';
+import { LandlordCard, LandlordSnapshot, SelectionPreview } from './types';
+import './theme.css';
 import './styles.css';
 
 const USER_INDEX = 0;
+const SCORE_STORAGE_KEY = 'yrchat.landlord.score.v1';
 
 type PendingAction = 'starting' | 'bidding' | 'playing' | 'passing' | 'hinting' | null;
 
-function isMissingGameError(reason: unknown) {
-  return String(reason).includes('尚未开始斗地主牌局');
-}
-
-function pluginErrorMessage(reason: unknown) {
-  const message = String(reason);
-  if (message.includes('Plugin execution failed') || message.includes('Plugin runtime failed')) {
-    return '插件运行失败，请重新开始本局';
-  }
-  return message;
+interface ScoreRecord {
+  wins: number;
+  losses: number;
 }
 
 interface TachieAsset {
@@ -37,12 +32,50 @@ interface CharacterProfile {
   avatar: TachieAsset | null;
 }
 
+const FRIENDLY_ERRORS: Record<string, string> = {
+  所选牌不构成合法牌型: '所选牌不是合法牌型',
+  所选牌无法压过上一手: '这手牌压不过上一手',
+  当前必须出牌: '这一轮由你先出，必须出牌',
+};
+
+function isMissingGameError(reason: unknown) {
+  return String(reason).includes('尚未开始斗地主牌局');
+}
+
+function pluginErrorMessage(reason: unknown) {
+  const message = String(reason).replace(/^Error:\s*/, '').trim();
+  if (message.includes('Plugin execution failed') || message.includes('Plugin runtime failed')) {
+    return '插件运行失败，请重新开始本局';
+  }
+  const friendly = Object.entries(FRIENDLY_ERRORS).find(([source]) => message.includes(source));
+  return friendly ? friendly[1] : message;
+}
+
+function loadScore(): ScoreRecord {
+  try {
+    const stored = window.localStorage.getItem(SCORE_STORAGE_KEY);
+    if (!stored) return { wins: 0, losses: 0 };
+    const parsed = JSON.parse(stored) as Partial<ScoreRecord>;
+    return {
+      wins: typeof parsed.wins === 'number' ? parsed.wins : 0,
+      losses: typeof parsed.losses === 'number' ? parsed.losses : 0,
+    };
+  } catch {
+    return { wins: 0, losses: 0 };
+  }
+}
+
 const CardFace = memo(
   function CardFace({ card, compact = false }: { card: LandlordCard; compact?: boolean }) {
+    const joker = card.rank >= 16;
+    const corner = joker ? card.rank_label.slice(0, 1) : card.rank_label;
     return (
-      <span className={`ll-card-face ${card.color} ${compact ? 'compact' : ''}`}>
-        <strong>{card.rank_label}</strong>
-        <span>{card.suit}</span>
+      <span className={`ll-card-face ${card.color}${joker ? ' joker' : ''}${compact ? ' compact' : ''}`}>
+        <span className="ll-card-corner">
+          <b>{corner}</b>
+          {!joker && <i>{card.suit}</i>}
+        </span>
+        <span className="ll-card-pip">{joker ? '王' : card.suit}</span>
       </span>
     );
   },
@@ -60,9 +93,11 @@ const CardFace = memo(
 export default function LandlordApp() {
   const [game, setGame] = useState<LandlordSnapshot | null>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [preview, setPreview] = useState<SelectionPreview | null>(null);
   const [pendingAction, setPendingAction] = useState<PendingAction>(null);
   const [error, setError] = useState('');
   const [characterImage, setCharacterImage] = useState('');
+  const [score, setScore] = useState<ScoreRecord>(loadScore);
   const profileRef = useRef<CharacterProfile | null>(null);
   const profilePromiseRef = useRef<Promise<CharacterProfile> | null>(null);
   const commentTurnsRef = useRef<Set<string>>(new Set());
@@ -70,6 +105,9 @@ export default function LandlordApp() {
   const actionLockRef = useRef<PendingAction>(null);
   const mountedRef = useRef(true);
   const gameVersionRef = useRef(0);
+  const previewSeqRef = useRef(0);
+  const scoreRef = useRef<ScoreRecord>(score);
+  const scoredGameRef = useRef('');
 
   const beginAction = (action: Exclude<PendingAction, null>) => {
     if (actionLockRef.current !== null) return false;
@@ -195,8 +233,8 @@ export default function LandlordApp() {
     }
   };
 
-  const submitBid = async (score: number, snapshot: LandlordSnapshot) => {
-    const next = await invokePlugin<LandlordSnapshot>('bid', { score, expectedTurn: snapshot.turn });
+  const submitBid = async (bidScore: number, snapshot: LandlordSnapshot) => {
+    const next = await invokePlugin<LandlordSnapshot>('bid', { score: bidScore, expectedTurn: snapshot.turn });
     if (mountedRef.current) {
       setGame(next);
       setSelected(new Set());
@@ -226,6 +264,47 @@ export default function LandlordApp() {
       if (commentTimerRef.current !== null) window.clearTimeout(commentTimerRef.current);
     };
   }, []);
+
+  // The combo preview is read-only on the Rust side; a stale answer must never
+  // overwrite a newer selection, so every request carries a sequence number.
+  useEffect(() => {
+    const sequence = previewSeqRef.current + 1;
+    previewSeqRef.current = sequence;
+    if (selected.size === 0) {
+      setPreview(null);
+      return;
+    }
+    (async () => {
+      try {
+        const next = await invokePlugin<SelectionPreview>('classify', { cardIds: [...selected] });
+        if (mountedRef.current && sequence === previewSeqRef.current) setPreview(next);
+      } catch {
+        if (mountedRef.current && sequence === previewSeqRef.current) setPreview(null);
+      }
+    })();
+  }, [selected]);
+
+  // A finished game is counted once, keyed by the game version and final turn.
+  useEffect(() => {
+    if (!game || game.winner === null) return;
+    const key = `${gameVersionRef.current}:${game.turn}`;
+    if (scoredGameRef.current === key) return;
+    scoredGameRef.current = key;
+    const userIsLandlord = game.players[USER_INDEX].is_landlord;
+    const winnerIsLandlord = game.players[game.winner].is_landlord;
+    const won = userIsLandlord === winnerIsLandlord;
+    const next: ScoreRecord = {
+      wins: scoreRef.current.wins + (won ? 1 : 0),
+      losses: scoreRef.current.losses + (won ? 0 : 1),
+    };
+    scoreRef.current = next;
+    setScore(next);
+    try {
+      window.localStorage.setItem(SCORE_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Score persistence is best-effort.
+    }
+  }, [game]);
 
   const closeWindow = async () => {
     try {
@@ -288,7 +367,7 @@ export default function LandlordApp() {
     }
   };
 
-  const bidLandlord = async (score: number) => {
+  const bidLandlord = async (bidScore: number) => {
     if (
       !game
       || game.phase !== 'bidding'
@@ -297,7 +376,7 @@ export default function LandlordApp() {
     ) return;
     setError('');
     try {
-      await submitBid(score, game);
+      await submitBid(bidScore, game);
     } catch (reason) {
       const message = pluginErrorMessage(reason);
       if (isMissingGameError(reason)) {
@@ -306,10 +385,10 @@ export default function LandlordApp() {
           recovered
           && recovered.phase === 'bidding'
           && recovered.current_player === USER_INDEX
-          && (score === 0 || score > recovered.highest_bid)
+          && (bidScore === 0 || bidScore > recovered.highest_bid)
         ) {
           try {
-            await submitBid(score, recovered);
+            await submitBid(bidScore, recovered);
           } catch (replayReason) {
             if (mountedRef.current) setError(pluginErrorMessage(replayReason));
           }
@@ -391,20 +470,33 @@ export default function LandlordApp() {
 
   if (!game) {
     return (
-      <main className="landlord-game ll-welcome">
-        <button className="ll-exit" type="button" onClick={() => void closeWindow()} aria-label="关闭斗地主">
-          <LogOut size={17} aria-hidden="true" />
-        </button>
-        <div className="ll-welcome-content">
-          <div className="ll-kicker">YRChat GAME TABLE</div>
-          <h1>斗地主</h1>
-          <p>你、YRChat 和电脑玩家同桌竞技</p>
-          <button className="ll-main-button" type="button" onClick={() => void startGame()} disabled={pendingAction === 'starting'}>
-            <Play size={17} fill="currentColor" aria-hidden="true" />
-            <span>{pendingAction === 'starting' ? '正在发牌' : '开始游戏'}</span>
-          </button>
-          {error && <div className="ll-error" role="alert">{error}</div>}
-        </div>
+      <main className="yr-app ll-app">
+        <header className="yr-header">
+          <div className="yr-title">
+            <h1>斗地主</h1>
+            <span className="yr-subtitle">与 YRChat 同桌</span>
+          </div>
+          <div className="yr-header-meta">
+            <button className="yr-icon-btn" type="button" onClick={() => void closeWindow()} aria-label="关闭">
+              <X size={16} aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+        <section className="ll-welcome">
+          <div className="yr-modal-card ll-welcome-card">
+            <h1>斗地主</h1>
+            <p>叫地主、出牌，和 YRChat 与电脑玩家同桌对局</p>
+            <button className="yr-btn primary block" type="button" onClick={() => void startGame()} disabled={pendingAction === 'starting'}>
+              <Play size={16} fill="currentColor" aria-hidden="true" />
+              <span>
+                {pendingAction === 'starting'
+                  ? <>正在发牌<span className="yr-dots"><i /><i /><i /></span></>
+                  : '开始游戏'}
+              </span>
+            </button>
+            {error && <div className="yr-error" role="alert">{error}</div>}
+          </div>
+        </section>
       </main>
     );
   }
@@ -415,23 +507,35 @@ export default function LandlordApp() {
   const winner = game.winner === null ? null : game.players[game.winner];
   const currentPlayerName = game.players[game.current_player]?.name ?? '其他玩家';
   const gameplayPending = pendingAction === 'playing' || pendingAction === 'passing' || pendingAction === 'hinting';
+  const previewText = !preview
+    ? '选好牌后就可以出牌'
+    : preview.valid
+      ? preview.playable ? `${preview.label}，可以出` : `${preview.label}，${preview.reason}`
+      : preview.reason;
+  const previewState = preview ? (preview.playable ? 'good' : 'warn') : '';
 
   return (
-    <main className="landlord-game">
-      <header className="ll-header">
-        <div>
-          <span className="ll-kicker">YRChat GAME TABLE</span>
+    <main className="yr-app ll-app">
+      <header className="yr-header">
+        <div className="yr-title">
           <h1>斗地主</h1>
+          <span className="yr-subtitle">与 YRChat 同桌</span>
         </div>
-        <div className="ll-bottom-cards" aria-label="地主底牌">
-          <span>底牌</span>
-          {bidding ? (
-            <div className="ll-hidden-cards" aria-label="等待叫地主后揭晓"><i /><i /><i /></div>
-          ) : game.bottom_cards.map((card) => <CardFace key={card.id} card={card} compact />)}
+        <div className="yr-header-meta">
+          <div className="ll-bottom-cards" aria-label="地主底牌">
+            <span>底牌</span>
+            {bidding ? (
+              <div className="ll-hidden-cards" aria-label="等待叫地主后揭晓"><i /><i /><i /></div>
+            ) : game.bottom_cards.map((card) => <CardFace key={card.id} card={card} compact />)}
+          </div>
+          <div className="yr-score" aria-label="战绩">
+            <span className="yr-score-item">胜 <b>{score.wins}</b></span>
+            <span className="yr-score-item">负 <b>{score.losses}</b></span>
+          </div>
+          <button className="yr-icon-btn" type="button" onClick={() => void closeWindow()} aria-label="关闭">
+            <X size={16} aria-hidden="true" />
+          </button>
         </div>
-        <button className="ll-exit" type="button" onClick={() => void closeWindow()} aria-label="关闭斗地主">
-          <LogOut size={17} aria-hidden="true" />
-        </button>
       </header>
 
       <section className="ll-table" aria-label="斗地主牌桌">
@@ -442,7 +546,7 @@ export default function LandlordApp() {
               <div className={`ll-avatar ${index === 1 && characterImage ? 'has-image' : ''}`}>
                 {index === 1 && characterImage ? <img src={characterImage} alt={`${player.name}的头像`} /> : player.name.slice(0, 1)}
               </div>
-              <div>
+              <div className="ll-player-info">
                 <strong>{player.name}</strong>
                 <span>{player.card_count} 张</span>
                 {player.bid !== null && <span className="ll-bid">{player.bid === 0 ? '不叫' : `${player.bid} 分`}</span>}
@@ -486,7 +590,7 @@ export default function LandlordApp() {
 
         <div className={`ll-player ll-player-user ${userTurn ? 'current' : ''}`}>
           <div className="ll-avatar">你</div>
-          <div>
+          <div className="ll-player-info">
             <strong>你</strong>
             <span>{game.user_hand.length} 张</span>
             {game.players[USER_INDEX].bid !== null && <span className="ll-bid">{game.players[USER_INDEX].bid === 0 ? '不叫' : `${game.players[USER_INDEX].bid} 分`}</span>}
@@ -495,7 +599,11 @@ export default function LandlordApp() {
         </div>
 
         <div className="ll-message" role="status">
-          {pendingAction === 'bidding' ? '正在提交叫分...' : gameplayPending ? '正在处理操作...' : game.message}
+          {pendingAction === 'bidding'
+            ? <>正在提交叫分<span className="yr-dots"><i /><i /><i /></span></>
+            : gameplayPending
+              ? <>正在处理操作<span className="yr-dots"><i /><i /><i /></span></>
+              : game.message}
         </div>
       </section>
 
@@ -515,44 +623,55 @@ export default function LandlordApp() {
             </button>
           ))}
         </div>
+        <div className={`ll-preview ${previewState}`} role="status">{previewText}</div>
         <div className="ll-controls">
           {bidding ? (userBidding ? <>
-            <button type="button" onClick={() => void bidLandlord(0)} disabled={pendingAction !== null}>不叫</button>
-            {[1, 2, 3].map((score) => (
+            <button className="yr-btn" type="button" onClick={() => void bidLandlord(0)} disabled={pendingAction !== null}>不叫</button>
+            {[1, 2, 3].map((bidScore) => (
               <button
-                key={score}
-                className={score === 3 ? 'primary' : ''}
+                key={bidScore}
+                className={`yr-btn ${bidScore === 3 ? 'primary' : ''}`}
                 type="button"
-                onClick={() => void bidLandlord(score)}
-                disabled={pendingAction !== null || score <= game.highest_bid}
+                onClick={() => void bidLandlord(bidScore)}
+                disabled={pendingAction !== null || bidScore <= game.highest_bid}
               >
-                {score} 分
+                {bidScore} 分
               </button>
             ))}
           </> : <div className="ll-bid-waiting">等待 <strong>{currentPlayerName}</strong> 叫分</div>) : <>
-          <button type="button" onClick={() => void showHint()} disabled={!userTurn || gameplayPending}>
+          <button className="yr-btn" type="button" onClick={() => void showHint()} disabled={!userTurn || gameplayPending}>
             <Lightbulb size={16} aria-hidden="true" />提示
           </button>
-          <button type="button" onClick={() => void passTurn()} disabled={!userTurn || gameplayPending}>
+          <button className="yr-btn" type="button" onClick={() => void passTurn()} disabled={!userTurn || gameplayPending}>
             <SkipForward size={16} aria-hidden="true" />不出
           </button>
-          <button className="primary" type="button" onClick={() => void playCards()} disabled={!userTurn || gameplayPending || selected.size === 0}>
+          <button
+            className="yr-btn primary"
+            type="button"
+            onClick={() => void playCards()}
+            disabled={!userTurn || gameplayPending || selected.size === 0 || (preview !== null && !preview.playable)}
+          >
             出牌
           </button>
           </>}
         </div>
-        {error && <div className="ll-error" role="alert">{error}</div>}
+        {error && <div className="yr-error" role="alert">{error}</div>}
       </section>
 
       {winner && (
-        <div className="ll-result" role="dialog" aria-label="牌局结果">
-          <div>
-            <span>{game.winner === USER_INDEX ? '本局胜利' : '本局结束'}</span>
+        <div className="yr-modal" role="dialog" aria-label="牌局结果">
+          <div className="yr-modal-card">
+            <span className="yr-modal-kicker">{game.winner === USER_INDEX ? '本局胜利' : '本局结束'}</span>
             <h2>{winner.name}获胜</h2>
             <p>{winner.is_landlord ? '地主拿下了这一局' : '农民阵营成功合作'}</p>
-            <button className="ll-main-button" type="button" onClick={() => void startGame()} disabled={pendingAction === 'starting'}>
-              <RotateCcw size={16} aria-hidden="true" />再来一局
-            </button>
+            <div className="yr-modal-actions">
+              <button className="yr-btn primary" type="button" onClick={() => void startGame()} disabled={pendingAction === 'starting'}>
+                <RotateCcw size={16} aria-hidden="true" />再来一局
+              </button>
+              <button className="yr-btn" type="button" onClick={() => void closeWindow()}>
+                <X size={16} aria-hidden="true" />关闭
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -20,6 +20,14 @@ export interface LandlordPlayerAction {
   turn: number | null;
 }
 
+export interface SelectionPreview {
+  valid: boolean;
+  label: string;
+  card_count: number;
+  playable: boolean;
+  reason: string;
+}
+
 export interface LandlordSnapshot {
   user_hand: LandlordCard[];
   players: LandlordPlayer[];

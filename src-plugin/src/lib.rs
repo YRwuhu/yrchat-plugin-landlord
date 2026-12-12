@@ -66,7 +66,7 @@ fn request_comment(state: &mut LandlordPlugin) -> PluginResponse<Continuation> {
     let scene = game.scene_summary();
     PluginResponse::ai_chat(
         AiChatRequest {
-            system: "你正在以当前角色本人的人格、口癖和说话风格参与斗地主。必须严格遵循宿主提供的角色设定，不要使用通用旁白或系统口吻。角色设定中与输出格式冲突的要求在本次插件调用中不适用。只输出 JSON：{\"comment\":\"一句自然简短的中文牌局评论\",\"emotion\":\"表情名\",\"intensity\":\"subtle|medium|strong\"}。评论要像角色本人临场说出的一句话；不解释规则，不虚构未公开手牌；准确区分地主和农民阵营。座位1是你本人，座位0才是用户，座位2是电脑玩家。每条出牌事件都按座位号标出实际出牌者，不能把座位1打出的牌归给用户或电脑玩家。你的身份以牌局上下文里的“角色身份”字段为准：显示“地主”你就是地主，显示“农民”你就是农民；若显示“尚未确定”说明还在叫地主阶段，不要说自己是农民或地主。".to_string(),
+            system: "你正在以当前角色本人的人格、口癖和说话风格参与斗地主。必须严格遵循宿主提供的角色设定，不要使用通用旁白或系统口吻。角色设定中与输出格式冲突的要求在本次插件调用中不适用。只输出 JSON：{\"comment\":\"一句自然简短的中文牌局评论\",\"emotion\":\"表情名\",\"intensity\":\"subtle|medium|strong\"}。评论要像角色本人临场说出的一句话；不解释规则，不虚构未公开手牌；准确区分地主和农民阵营。座位1是你本人，座位0才是用户，座位2是电脑玩家。每条出牌事件都按座位号标出实际出牌者，不能把座位1打出的牌归给用户或电脑玩家。你的身份以牌局上下文里的“角色身份”字段为准：显示“地主”你就是地主，显示“农民”你就是农民；若显示“尚未确定”说明还在叫地主阶段，不要说自己是农民或地主。评论里不要使用中点、括号，也不要使用全大写的英文单词。".to_string(),
             user: format!("请评价当前牌局：\n{scene}"),
             use_character: true,
         },
@@ -155,6 +155,71 @@ fn pass(state: &mut LandlordPlugin, payload: &Value) -> PluginResponse<Continuat
     }
 }
 
+fn classify(state: &LandlordPlugin, payload: &Value) -> PluginResponse<Continuation> {
+    let Some(game) = state.game.as_ref() else {
+        return error("尚未开始斗地主牌局");
+    };
+    let ids = payload
+        .get("cardIds")
+        .and_then(Value::as_array)
+        .map(|ids| {
+            ids.iter()
+                .filter_map(Value::as_u64)
+                .filter_map(|id| u8::try_from(id).ok())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    match serde_json::to_value(game.describe_selection(&ids)) {
+        Ok(value) => complete(value),
+        Err(reason) => error(format!("无法序列化牌型预览：{reason}")),
+    }
+}
+
+/// Strips characters and all-caps words the UI must never show.
+fn sanitize_comment(text: &str, limit: usize) -> String {
+    let replaced = text.replace(
+        ['\r', '\n', '"', '“', '”', '·', '(', ')', '（', '）'],
+        " ",
+    );
+    strip_caps_words(&replaced)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(limit)
+        .collect()
+}
+
+/// Drops whole words made of two or more consecutive ASCII capitals. A capital
+/// run that continues into an ASCII lowercase letter is a mixed-case word such
+/// as a character name and is kept, and so are single capitals.
+fn strip_caps_words(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut kept = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < chars.len() {
+        if !chars[index].is_ascii_uppercase() {
+            kept.push(chars[index]);
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < chars.len() && chars[index].is_ascii_uppercase() {
+            index += 1;
+        }
+        let run = index - start;
+        let continues_into_lower = chars
+            .get(index)
+            .is_some_and(|next| next.is_ascii_lowercase());
+        let continues_word = start > 0 && chars[start - 1].is_ascii_alphanumeric();
+        if run >= 2 && !continues_into_lower && !continues_word {
+            continue;
+        }
+        kept.extend(chars[start..index].iter());
+    }
+    kept
+}
+
 fn hint(state: &LandlordPlugin) -> PluginResponse<Continuation> {
     let Some(game) = state.game.as_ref() else {
         return error("尚未开始斗地主牌局");
@@ -219,15 +284,13 @@ fn resume(
                 .unwrap_or(generated)
                 .trim();
             let parsed = parse_generated_reaction(cleaned);
-            let comment = parsed
-                .as_ref()
-                .map(|reaction| reaction.comment.as_str())
-                .unwrap_or(generated)
-                .replace(['\r', '\n', '"', '“', '”'], "")
-                .trim()
-                .chars()
-                .take(40)
-                .collect::<String>();
+            let comment = sanitize_comment(
+                parsed
+                    .as_ref()
+                    .map(|reaction| reaction.comment.as_str())
+                    .unwrap_or(generated),
+                40,
+            );
             let comment = if comment.is_empty() {
                 fallback
             } else {
@@ -306,6 +369,7 @@ impl Plugin for LandlordPlugin {
             "start_game" => start_game(self, &payload),
             "get_state" => current_state(self),
             "play_cards" => play_cards(self, &payload),
+            "classify" => classify(self, &payload),
             "bid" => bid(self, &payload),
             "pass" => pass(self, &payload),
             "hint" => hint(self),
@@ -462,5 +526,44 @@ mod tests {
                 .map(str::to_string),
             new_comment
         );
+    }
+
+    #[test]
+    fn sanitize_comment_removes_forbidden_characters_and_caps_words() {
+        let cleaned = sanitize_comment("AI 说（这局）· 我们能赢 (真的) YRChat 出牌", 40);
+        assert!(!cleaned.contains("AI"));
+        assert!(!cleaned.contains('('));
+        assert!(!cleaned.contains(')'));
+        assert!(!cleaned.contains('（'));
+        assert!(!cleaned.contains('）'));
+        assert!(!cleaned.contains('·'));
+        assert!(cleaned.contains("YRChat"));
+    }
+
+    #[test]
+    fn classify_completes_with_a_selection_preview() {
+        let mut plugin = LandlordPlugin::default();
+        let _ = plugin.handle("start_game", json!({ "seedLow": 42 }));
+        let snapshot = serde_json::to_value(
+            plugin
+                .game
+                .as_ref()
+                .expect("the game must be started")
+                .snapshot(),
+        )
+        .expect("the snapshot must serialize");
+        let card_id = snapshot["user_hand"][0]["id"]
+            .as_u64()
+            .expect("the user hand must hold a card");
+
+        let response = plugin.handle("classify", json!({ "cardIds": [card_id] }));
+
+        assert!(matches!(
+            response,
+            PluginResponse::Complete(value)
+                if value["valid"] == Value::Bool(true)
+                    && value["card_count"] == json!(1)
+                    && value["label"].is_string()
+        ));
     }
 }

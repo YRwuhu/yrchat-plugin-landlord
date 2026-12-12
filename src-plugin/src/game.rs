@@ -91,6 +91,16 @@ pub struct LandlordSnapshot {
     reaction_intensity: String,
 }
 
+/// Result of inspecting the cards the user has selected, without playing them.
+#[derive(Clone, Serialize)]
+pub struct SelectionPreview {
+    pub valid: bool,
+    pub label: String,
+    pub card_count: usize,
+    pub playable: bool,
+    pub reason: String,
+}
+
 pub struct LandlordGame {
     hands: [Vec<Card>; 3],
     bottom_cards: Vec<Card>,
@@ -271,7 +281,7 @@ impl LandlordGame {
             Some(1) => "地主",
             Some(_) => "农民",
             // Bidding is still open: the character cannot know its side yet.
-            None => "尚未确定（仍在叫地主阶段，叫到最高分的玩家将成为地主）",
+            None => "尚未确定，仍在叫地主阶段，叫到最高分的玩家将成为地主",
         };
         let last_action = if self.last_play.is_empty() {
             self.message.clone()
@@ -387,6 +397,58 @@ impl LandlordGame {
         self.apply_pass(USER);
         self.run_ai_turns()?;
         Ok(())
+    }
+
+    /// Describes the selected cards without mutating any state.
+    pub fn describe_selection(&self, card_ids: &[u8]) -> SelectionPreview {
+        if card_ids.is_empty() {
+            return SelectionPreview {
+                valid: false,
+                label: String::new(),
+                card_count: 0,
+                playable: false,
+                reason: "还没有选牌".to_string(),
+            };
+        }
+        let selected = match select_cards(&self.hands[USER], card_ids) {
+            Ok(selected) => selected,
+            Err(_) => {
+                return SelectionPreview {
+                    valid: false,
+                    label: String::new(),
+                    card_count: 0,
+                    playable: false,
+                    reason: "选择中包含不属于你的牌".to_string(),
+                };
+            }
+        };
+        let Some(combo) = classify(&selected) else {
+            return SelectionPreview {
+                valid: false,
+                label: String::new(),
+                card_count: selected.len(),
+                playable: false,
+                reason: "所选牌不是合法牌型".to_string(),
+            };
+        };
+        let reason = if self.winner.is_some() {
+            "本局已经结束"
+        } else if self.phase != GamePhase::Playing {
+            "请先完成叫地主"
+        } else if self.current_player != USER {
+            "还没轮到你"
+        } else if !self.can_beat(&combo) {
+            "这手牌压不过上一手"
+        } else {
+            ""
+        };
+        SelectionPreview {
+            valid: true,
+            label: combo_description(&combo),
+            card_count: selected.len(),
+            playable: reason.is_empty(),
+            reason: reason.to_string(),
+        }
     }
 
     pub fn hint(&self) -> Result<Vec<u8>, String> {
@@ -691,7 +753,7 @@ fn combo_description(combo: &Combo) -> String {
         ComboKind::Bomb => "炸弹",
         ComboKind::Rocket => "王炸",
     };
-    format!("{name}（{}张）", combo.card_count)
+    format!("{name} {} 张", combo.card_count)
 }
 
 fn comment_for_combo(combo: &Combo, remaining: usize, opponent_danger: bool) -> &'static str {
@@ -1515,5 +1577,62 @@ mod tests {
         assert!(scene.contains("动作=出牌；出牌座位=座位1【角色本人：测试角色】"));
         assert!(!scene.contains("出牌座位=座位0【用户】"));
         assert_eq!(game.last_player, Some(1));
+    }
+
+    fn user_turn_game(hand: &[u8]) -> LandlordGame {
+        let mut game = LandlordGame::new_with_name_and_seed("测试角色".to_string(), 1);
+        game.landlord = Some(USER);
+        game.phase = GamePhase::Playing;
+        game.current_player = USER;
+        game.hands[USER] = cards(hand);
+        game.last_play.clear();
+        game.last_combo = None;
+        game.last_player = None;
+        game.recent_events.clear();
+        game
+    }
+
+    #[test]
+    fn describe_selection_labels_a_pair_from_the_user_hand() {
+        let game = user_turn_game(&[7, 7, 9]);
+        let turn = game.turn;
+        let hand_size = game.hands[USER].len();
+
+        let preview = game.describe_selection(&[0, 1]);
+
+        assert!(preview.valid);
+        assert_eq!(preview.card_count, 2);
+        assert_eq!(preview.label, "对子 2 张");
+        assert!(preview.playable);
+        assert_eq!(preview.reason, "");
+        assert_eq!(game.turn, turn, "the preview must not advance the game");
+        assert_eq!(game.hands[USER].len(), hand_size);
+    }
+
+    #[test]
+    fn describe_selection_rejects_cards_of_different_ranks() {
+        let game = user_turn_game(&[5, 9, 12]);
+
+        let preview = game.describe_selection(&[0, 1, 2]);
+
+        assert!(!preview.valid);
+        assert_eq!(preview.card_count, 3);
+        assert_eq!(preview.reason, "所选牌不是合法牌型");
+        assert!(!preview.playable);
+    }
+
+    #[test]
+    fn describe_selection_explains_a_combo_that_cannot_beat_the_previous_play() {
+        let mut game = user_turn_game(&[4, 4, 9]);
+        game.last_play = cards(&[11, 11]);
+        game.last_combo = classify(&game.last_play);
+        game.last_player = Some(2);
+
+        let preview = game.describe_selection(&[0, 1]);
+
+        assert!(preview.valid);
+        assert_eq!(preview.label, "对子 2 张");
+        assert!(!preview.playable);
+        assert_eq!(preview.reason, "这手牌压不过上一手");
     }
 }

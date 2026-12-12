@@ -1,12 +1,14 @@
 import { createPluginClient, type PluginHostAdapter } from '@yrchat/plugin-sdk';
-import { LandlordCard, LandlordSnapshot } from './types';
+import { LandlordCard, LandlordSnapshot, SelectionPreview } from './types';
 
 const PLUGIN_ID = 'dev.yrchat.landlord';
 let mockState: LandlordSnapshot | null = null;
 let mockLastPlay: LandlordCard[] = [];
 
+const RANK_LABELS = ['', '', '', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A', '2', '小王', '大王'];
+
 function mockCard(id: number, rank: number, suit: string, color = 'black'): LandlordCard {
-  return { id, rank, rank_label: String(rank), suit, color };
+  return { id, rank, rank_label: RANK_LABELS[rank] ?? String(rank), suit, color };
 }
 
 function createMockGame(): LandlordSnapshot {
@@ -53,7 +55,10 @@ function invokeMock<T>(operation: string, payload: Record<string, unknown>): T {
       avatar: null,
     } as T;
   }
-  if (operation === 'start_game') mockState = createMockGame();
+  if (operation === 'start_game') {
+    mockState = createMockGame();
+    mockLastPlay = [];
+  }
   if (!mockState) throw new Error('尚未开始斗地主牌局');
   if (operation === 'get_state') return mockState as T;
   if (operation === 'hint') {
@@ -106,28 +111,82 @@ function invokeMock<T>(operation: string, payload: Record<string, unknown>): T {
       message: landlord === 0 ? '你成为地主，轮到你出牌' : 'YRChat 成为地主，电脑玩家不出，轮到你出牌',
     };
   }
+  if (operation === 'classify') {
+    const ids = Array.isArray(payload.cardIds) ? payload.cardIds.map(Number) : [];
+    if (ids.length === 0) {
+      return {
+        valid: false,
+        label: '',
+        card_count: 0,
+        playable: false,
+        reason: '还没有选牌',
+      } satisfies SelectionPreview as T;
+    }
+    const selected = new Set(ids);
+    const cards = mockState.user_hand.filter((card) => selected.has(card.id));
+    const ranks = [...new Set(cards.map((card) => card.rank))].sort((a, b) => a - b);
+    const sameRank = ranks.length === 1;
+    const straight = ranks.length === cards.length
+      && cards.length >= 5
+      && ranks[ranks.length - 1] <= 14
+      && ranks.every((rank, index) => index === 0 || rank === ranks[index - 1] + 1);
+    const valid = sameRank || straight;
+    const name = cards.length === 1 ? '单张' : cards.length === 2 ? '对子' : cards.length === 3 ? '三张' : '炸弹';
+    const highest = mockLastPlay.length > 0 ? Math.max(...mockLastPlay.map((card) => card.rank)) : 0;
+    const playable = valid && !cards.some((card) => card.rank < highest);
+    return {
+      valid,
+      label: sameRank ? `${name} ${cards.length} 张` : straight ? `顺子 ${cards.length} 张` : '',
+      card_count: cards.length,
+      playable,
+      reason: valid ? (playable ? '' : '这手牌压不过上一手') : '所选牌不是合法牌型',
+    } satisfies SelectionPreview as T;
+  }
   if (operation === 'play_cards') {
     const expectedTurn = Number(payload.expectedTurn);
     if (expectedTurn !== mockState.turn) throw new Error('[state_conflict] 牌局状态已经更新');
     const selected = new Set(Array.isArray(payload.cardIds) ? payload.cardIds.map(Number) : []);
     const played = mockState.user_hand.filter((card) => selected.has(card.id));
     const remaining = mockState.user_hand.filter((card) => !selected.has(card.id));
-    mockLastPlay = played;
+    const turn = mockState.turn;
+    // Both opponents pass, so the user leads the next round and must play.
+    mockLastPlay = [];
     mockState = {
       ...mockState,
       user_hand: remaining,
       last_player: 0,
-      turn: mockState.turn + 1,
+      turn: turn + 1,
+      can_pass: false,
       winner: remaining.length === 0 ? 0 : null,
       players: mockState.players.map((player, index) => index === 0 ? { ...player, card_count: remaining.length } : player),
-      player_actions: mockState.player_actions.map((action, index) => index === 0 ? { cards: played, passed: false, turn: mockState!.turn } : action),
+      player_actions: [
+        { cards: played, passed: false, turn },
+        { cards: [], passed: true, turn },
+        { cards: [], passed: true, turn },
+      ],
       message: remaining.length === 0 ? '你获胜' : '电脑玩家不出，你获得新一轮出牌权',
     };
   }
   if (operation === 'pass') {
     const expectedTurn = Number(payload.expectedTurn);
     if (expectedTurn !== mockState.turn) throw new Error('[state_conflict] 牌局状态已经更新');
-    mockState = { ...mockState, turn: mockState.turn + 1, message: '你选择不出' };
+    if (!mockState.can_pass) throw new Error('当前必须出牌');
+    const turn = mockState.turn;
+    // YRChat answers with a card so the user has something to beat next.
+    const answer = mockCard(90 + turn, 4 + (turn % 9), '♣');
+    mockLastPlay = [answer];
+    mockState = {
+      ...mockState,
+      turn: turn + 1,
+      last_player: 1,
+      can_pass: true,
+      player_actions: [
+        { cards: [], passed: true, turn },
+        { cards: [answer], passed: false, turn },
+        { cards: [], passed: true, turn },
+      ],
+      message: '你选择不出，YRChat 出了一张牌，轮到你',
+    };
   }
   return mockState as T;
 }
